@@ -677,11 +677,12 @@ class DimensionGroupingPanel(QWidget):
         meta_label.setWordWrap(True)
         apply_muted_text_color(meta_label, subtle=True)
 
+        entry_q_num = to_int(row.get("entry_question_num"), q_num)
         rev_btn = TogglePushButton("反向", card)
         rev_btn.setFixedSize(56, 26)
         rev_btn.setToolTip("标记为反向计分题（SEM 生成时反向映射，诊断时自动反向计分）")
-        rev_btn.setChecked(q_num in set(self._sem_config.reverse_question_nums))
-        rev_btn.toggled.connect(lambda c, num=q_num: self._on_reverse_toggled(num, c))
+        rev_btn.setChecked(entry_q_num in set(self._sem_config.reverse_question_nums))
+        rev_btn.toggled.connect(lambda c, num=entry_q_num: self._on_reverse_toggled(num, c))
 
         check.toggled.disconnect()
         check.toggled.connect(
@@ -758,11 +759,12 @@ class DimensionGroupingPanel(QWidget):
             apply_muted_text_color(right_label, subtle=True)
             right_widget = right_label
 
+        entry_q_num = to_int(row.get("entry_question_num"), q_num)
         rev_btn = TogglePushButton("反向", card)
         rev_btn.setFixedSize(56, 26)
         rev_btn.setToolTip("标记为反向计分题（SEM 生成时反向映射，诊断时自动反向计分）")
-        rev_btn.setChecked(q_num in set(self._sem_config.reverse_question_nums))
-        rev_btn.toggled.connect(lambda c, num=q_num: self._on_reverse_toggled(num, c))
+        rev_btn.setChecked(entry_q_num in set(self._sem_config.reverse_question_nums))
+        rev_btn.toggled.connect(lambda c, num=entry_q_num: self._on_reverse_toggled(num, c))
 
         top_row = hbox(
             margins=0,
@@ -867,8 +869,9 @@ class DimensionGroupingPanel(QWidget):
             rows.append(
                 {
                     "entry_index": idx,
+                    "entry_question_num": question_num,
                     "group_name": entry_dimension_label(entry),
-                    "question_num": question_num,
+                    "question_num": info.display_num or question_num,
                     "title": self._resolve_entry_title(entry, info, idx),
                     "type_label": self._resolve_entry_type_label(
                         entry, info, auto_supported=auto_supported

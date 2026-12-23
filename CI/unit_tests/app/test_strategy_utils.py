@@ -5,6 +5,8 @@ from surveycore.providers.contracts import SurveyQuestionMeta
 from software.app.config import DIMENSION_UNGROUPED
 from software.core.psychometrics.ordinal import infer_enhanced_ordinal_option_mapping
 from software.ui.pages.workbench.strategy.utils import (
+    build_question_label,
+    build_short_question_label,
     entry_dimension_label,
     matches_dimension_search,
     parse_question_num_filter,
@@ -14,6 +16,13 @@ from software.ui.pages.workbench.strategy.utils import (
     summarize_bias,
     summarize_option_preview,
 )
+
+
+def test_strategy_labels_use_display_number_without_changing_lookup_key():
+    question = SurveyQuestionMeta(num=10, display_num=9, title="注意力检测", type_code="3")
+    assert build_question_label(question) == "第9题：注意力检测 [单选题]"
+    assert build_short_question_label({10: question}, 10) == "第9题 注意力检测"
+    assert question.num == 10
 
 
 def test_dimension_groups_keep_declared_order_and_append_missing_groups():
