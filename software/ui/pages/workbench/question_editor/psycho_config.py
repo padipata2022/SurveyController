@@ -1,5 +1,6 @@
-from surveycore.core.psychometrics.ordinal_options import infer_ordinal_option_mapping
 from surveycore.core.questions.config import QuestionEntry
+
+from software.core.psychometrics.ordinal import infer_enhanced_ordinal_option_mapping
 
 PSYCHO_SUPPORTED_TYPES = {"scale", "score", "dropdown", "matrix"}
 
@@ -43,4 +44,4 @@ def entry_supports_psycho_presets(
         return True
     if question_type != "single":
         return False
-    return infer_ordinal_option_mapping(option_texts or []) is not None
+    return infer_enhanced_ordinal_option_mapping(option_texts or []) is not None

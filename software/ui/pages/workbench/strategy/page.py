@@ -85,3 +85,11 @@ class QuestionStrategyPage(QWidget):
 
     def get_dimension_groups(self) -> list[str]:
         return self.dimension_panel.get_dimension_groups()
+
+    def set_sem_config(
+        self, raw_config: Any, *, target_sample_count: int | None = None
+    ) -> None:
+        self.dimension_panel.set_sem_config(raw_config, target_sample_count=target_sample_count)
+
+    def get_sem_config(self) -> dict[str, Any]:
+        return self.dimension_panel.get_sem_config()

@@ -7,7 +7,12 @@ from collections import deque
 from dataclasses import replace
 
 from surveycore.core.psychometrics.psychometric import normalize_target_alpha
-from surveycore.core.questions.config import configure_probabilities, validate_question_config
+from surveycore.core.questions.config import (
+    GLOBAL_RELIABILITY_DIMENSION,
+    QuestionEntry,
+    configure_probabilities,
+    validate_question_config,
+)
 from surveycore.core.reverse_fill import ReverseFillSpec
 from surveycore.providers.contracts import SurveyQuestionMeta
 from surveycore.providers.errors import SurveyProviderStatusError
@@ -24,6 +29,20 @@ from software.core.engine.constants import HTTP_MAX_THREADS
 from software.core.engine.execution_artifacts import (
     PreparedExecutionArtifacts,
     RuntimePreparationError,
+)
+from software.core.psychometrics.ordinal import (
+    extract_option_texts,
+    infer_enhanced_ordinal_option_mapping,
+)
+from software.core.psychometrics.sem_diagnostics import SemItemSpec
+from software.core.psychometrics.sem_generator import (
+    build_sem_item_specs,
+    simulate_sem_dataset,
+)
+from software.core.psychometrics.sem_spec import (
+    SemConfig,
+    compute_sem_signature,
+    find_rule_conflicts_with_sem,
 )
 from software.core.reverse_fill.intent import resolve_reverse_fill_intent
 from software.core.reverse_fill.validation import build_enabled_reverse_fill_spec
@@ -174,6 +193,168 @@ def _build_execution_config_template(
     return execution_config
 
 
+def _hydrate_enhanced_single_psychometrics(
+    entries: list[QuestionEntry],
+    execution_config: ExecutionConfig,
+    *,
+    reliability_mode_enabled: bool,
+) -> None:
+    if not reliability_mode_enabled and not any(
+        str(getattr(entry, "dimension", "") or "").strip() for entry in entries
+    ):
+        return
+
+    ordinal_map = dict(getattr(execution_config, "question_ordinal_score_map", None) or {})
+    dimension_map = dict(getattr(execution_config, "question_dimension_map", None) or {})
+    bias_map = dict(getattr(execution_config, "question_psycho_bias_map", None) or {})
+    questions_meta = getattr(execution_config, "questions_metadata", None) or {}
+    config_index_map = getattr(execution_config, "question_config_index_map", None) or {}
+    has_explicit_dimensions = any(
+        bool(val) and val != GLOBAL_RELIABILITY_DIMENSION for val in dimension_map.values()
+    ) or any(str(getattr(entry, "dimension", "") or "").strip() for entry in entries)
+
+    hydrated_candidates: list[int] = []
+    for index, entry in enumerate(entries, start=1):
+        if str(getattr(entry, "question_type", "") or "").strip().lower() != "single":
+            continue
+        if getattr(entry, "ai_enabled", False):
+            continue
+        q_num = entry.question_num if entry.question_num is not None else index
+        if q_num not in config_index_map:
+            continue
+
+        meta = questions_meta.get(q_num)
+        option_texts = extract_option_texts(entry, meta)
+        meta_count = int(getattr(meta, "options", 0) or 0) if meta is not None else 0
+        option_count = max(int(getattr(entry, "option_count", 0) or 0), meta_count, len(option_texts))
+        if option_count < 2:
+            continue
+
+        explicit_dim = str(getattr(entry, "dimension", "") or "").strip()
+        if q_num not in ordinal_map:
+            mapping = infer_enhanced_ordinal_option_mapping(option_texts)
+            if mapping is not None and mapping.option_count == option_count:
+                ordinal_map[q_num] = list(mapping.score_by_choice_index)
+            elif explicit_dim:
+                ordinal_map[q_num] = list(range(option_count))
+            else:
+                continue
+
+        if explicit_dim:
+            dimension_map[q_num] = explicit_dim
+            has_explicit_dimensions = True
+        elif reliability_mode_enabled:
+            hydrated_candidates.append(q_num)
+        bias_map.setdefault(q_num, str(getattr(entry, "psycho_bias", "custom") or "custom"))
+
+    if reliability_mode_enabled and not has_explicit_dimensions:
+        for q_num in hydrated_candidates:
+            dimension_map.setdefault(q_num, GLOBAL_RELIABILITY_DIMENSION)
+
+    execution_config.question_ordinal_score_map = ordinal_map
+    execution_config.question_dimension_map = dimension_map
+    execution_config.question_psycho_bias_map = bias_map
+
+
+def _release_zero_weights_for_sem_items(
+    execution_config: ExecutionConfig,
+    item_specs: list[SemItemSpec],
+) -> int:
+    """Ensure zero-weight options on SEM-controlled items cannot rewrite locked SEM answers."""
+    config_index_map = getattr(execution_config, "question_config_index_map", None) or {}
+    dimension_map = dict(getattr(execution_config, "question_dimension_map", None) or {})
+    released_count = 0
+
+    for spec in item_specs:
+        q_num = int(spec.question_num)
+        dimension_map[q_num] = spec.dimension
+        mapping = config_index_map.get(q_num)
+        if not mapping:
+            continue
+        q_type, start_idx = mapping
+        target_idx = int(start_idx) + (int(spec.row_index) if spec.row_index is not None else 0)
+        opt_count = max(2, int(spec.option_count or 2))
+
+        prob_attr = {
+            "single": "single_prob",
+            "dropdown": "droplist_prob",
+            "scale": "scale_prob",
+            "score": "scale_prob",
+            "matrix": "matrix_prob",
+        }.get(str(q_type or "").strip().lower())
+        if not prob_attr:
+            continue
+        prob_list = getattr(execution_config, prob_attr, None)
+        if not isinstance(prob_list, list) or not (0 <= target_idx < len(prob_list)):
+            continue
+        current = prob_list[target_idx]
+        if isinstance(current, list) and any(float(w or 0.0) <= 0.0 for w in current):
+            prob_list[target_idx] = [1.0 / opt_count] * opt_count
+            released_count += 1
+
+    execution_config.question_dimension_map = dimension_map
+    return released_count
+
+
+def _attach_sem_joint_plan_if_enabled(
+    config: RuntimeConfig,
+    runtime_question_entries: list[QuestionEntry],
+    questions_info: list[SurveyQuestionMeta],
+    execution_config: ExecutionConfig,
+) -> None:
+    if not bool(config.reliability_mode_enabled):
+        return
+    sem_cfg = SemConfig.from_dict(getattr(config, "sem_config", None))
+    if not sem_cfg.enabled:
+        return
+    item_specs = build_sem_item_specs(runtime_question_entries, questions_info, sem_cfg)
+    if not item_specs:
+        logging.warning("已启用 SEM 信效度约束，但当前没有已归入维度的量表题，已跳过 SEM 联合计划")
+        return
+
+    if conflicts := find_rule_conflicts_with_sem(config.answer_rules, runtime_question_entries):
+        conflict_text = "、".join(f"Q{num}" for num in conflicts)
+        logging.warning(
+            "检测到条件规则作用于已纳入 SEM 维度的题目（%s），条件规则可能覆盖部分答案并导致实际信效度偏离模拟结果",
+            conflict_text,
+        )
+
+    sample_count = max(1, int(getattr(execution_config, "target_num", 1) or 1))
+    current_sig = compute_sem_signature(
+        sem_cfg, runtime_question_entries, questions_info, sample_count
+    )
+    use_locked_seed = (
+        sem_cfg.locked_seed is not None
+        and sem_cfg.locked_sample_count == sample_count
+        and sem_cfg.locked_signature == current_sig
+    )
+    if sem_cfg.locked_seed is not None and not use_locked_seed:
+        logging.info("SEM 锁定样本的配置或目标份数已变更，将按当前配置重新生成模拟样本")
+
+    result = simulate_sem_dataset(
+        runtime_question_entries,
+        questions_info,
+        sem_cfg,
+        sample_count=sample_count,
+        seed=sem_cfg.locked_seed if use_locked_seed else None,
+        candidate_trials=12,
+        bootstrap_reps=0,
+    )
+    execution_config.joint_psychometric_answer_plan = result.to_joint_plan()
+    released = _release_zero_weights_for_sem_items(execution_config, item_specs)
+    report = result.report
+    logging.info(
+        "已注入 SEM 样本计划 | paradigm=%s | locked=%s | N=%s | passed=%s | HTMT_max=%.3f | KMO=%.3f | released_zero_weights=%s",
+        report.paradigm,
+        use_locked_seed,
+        sample_count,
+        report.overall_passed,
+        report.htmt_max,
+        report.efa.kmo if report.efa.available else 0.0,
+        released,
+    )
+
+
 def prepare_execution_artifacts(
     config: RuntimeConfig,
     *,
@@ -251,6 +432,17 @@ def prepare_execution_artifacts(
             runtime_question_entries,
             ctx=execution_config,
             reliability_mode_enabled=bool(config.reliability_mode_enabled),
+        )
+        _hydrate_enhanced_single_psychometrics(
+            runtime_question_entries,
+            execution_config,
+            reliability_mode_enabled=bool(config.reliability_mode_enabled),
+        )
+        _attach_sem_joint_plan_if_enabled(
+            config,
+            runtime_question_entries,
+            questions_info,
+            execution_config,
         )
     except Exception as exc:
         raise RuntimePreparationError(str(exc), log_message=f"配置题目失败：{exc}") from exc

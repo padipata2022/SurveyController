@@ -28,6 +28,7 @@ _COLLECTION_FIELDS = frozenset(
         "answer_rules",
         "scheduled_prefill_rules",
         "dimension_groups",
+        "sem_config",
         "random_ua_ratios",
         "weixin_random_ua_ratios",
     }

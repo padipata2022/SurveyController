@@ -327,3 +327,73 @@ def test_prepare_execution_artifacts_uses_reverse_fill_sample_count_and_threads(
     with _noop_prep_patches(reverse_fill=spec):
         tpl = prepare_execution_artifacts(config).execution_config_template
     assert (tpl.target_num, tpl.num_threads) == (9, 3)
+
+
+def test_prepare_execution_artifacts_hydrates_enhanced_and_manual_single_dimensions() -> None:
+    from surveycore.core.psychometrics import build_psychometric_blueprint
+
+    config = RuntimeConfig(
+        url="https://wj.qq.com/s2/demo",
+        survey_title="AI使用体验问卷",
+        survey_provider="qq",
+        target=10,
+        threads=2,
+        reliability_mode_enabled=True,
+        question_entries=[
+            QuestionEntry(
+                question_type="single",
+                probabilities=[1.0] * 5,
+                option_count=5,
+                question_num=1,
+                dimension="AI使用体验",
+            ),
+            QuestionEntry(
+                question_type="single",
+                probabilities=[1.0] * 3,
+                option_count=3,
+                question_num=2,
+                dimension="AI使用体验",
+            ),
+            QuestionEntry(
+                question_type="single",
+                probabilities=[1.0] * 3,
+                option_count=3,
+                question_num=3,
+                dimension="AI使用体验",
+            ),
+        ],
+        questions_info=[
+            {
+                "num": 1,
+                "title": "界面直观",
+                "provider": "qq",
+                "options": 5,
+                "option_texts": ["完全不符合", "比较不符合", "一般", "比较符合", "完全符合"],
+            },
+            {
+                "num": 2,
+                "title": "使用频次",
+                "provider": "qq",
+                "options": 3,
+                "option_texts": ["每天多次", "每天一次", "每周几次"],
+            },
+            {
+                "num": 3,
+                "title": "自定义手动分组单选",
+                "provider": "qq",
+                "options": 3,
+                "option_texts": ["线下课堂", "线上直播", "录播回放"],
+            },
+        ],
+    )
+    with patch(f"{_PREP_MOD}.build_enabled_reverse_fill_spec", return_value=None):
+        tpl = prepare_execution_artifacts(config).execution_config_template
+
+    assert tpl.question_ordinal_score_map[1] == [0, 1, 2, 3, 4]
+    assert tpl.question_ordinal_score_map[2] == [2, 1, 0]
+    assert tpl.question_ordinal_score_map[3] == [0, 1, 2]
+    assert tpl.question_dimension_map[1] == "AI使用体验"
+    assert tpl.question_dimension_map[2] == "AI使用体验"
+    assert tpl.question_dimension_map[3] == "AI使用体验"
+    blueprint = build_psychometric_blueprint(tpl)
+    assert [item.question_index for item in blueprint["AI使用体验"]] == [1, 2, 3]

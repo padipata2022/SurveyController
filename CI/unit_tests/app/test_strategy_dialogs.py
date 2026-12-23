@@ -155,3 +155,230 @@ def test_dimension_grouping_panel_direct_check_and_no_top_level_flash(monkeypatc
     assert after_delete_windows == before_visible_windows
     assert panel.get_dimension_groups() == []
     assert panel._entries[0].dimension is None
+
+
+def test_dimension_grouping_panel_search_filter_manual_single_and_batch_actions(qtbot) -> None:
+    panel = DimensionGroupingPanel()
+    qtbot.addWidget(panel)
+    info = [
+        SurveyQuestionMeta(num=1, title="性别", type_code="3", option_texts=["男", "女"]),
+        SurveyQuestionMeta(
+            num=2,
+            title="AI界面直观",
+            type_code="3",
+            option_texts=["完全不符合", "比较不符合", "一般", "比较符合", "完全符合"],
+        ),
+        SurveyQuestionMeta(
+            num=3,
+            title="AI响应速度",
+            type_code="3",
+            option_texts=["1. 非常不同意", "2. 不同意", "3. 一般", "4. 同意", "5. 非常同意"],
+        ),
+        SurveyQuestionMeta(
+            num=4,
+            title="学习方式偏好",
+            type_code="3",
+            option_texts=["线下课堂", "线上直播", "录播回放"],
+        ),
+        SurveyQuestionMeta(num=5, title="满意度下拉", type_code="7", option_texts=["1", "2", "3"]),
+    ]
+    entries = [
+        QuestionEntry("single", [1, 1], question_num=1, question_title="性别", option_count=2),
+        QuestionEntry("single", [1] * 5, question_num=2, question_title="AI界面直观", option_count=5),
+        QuestionEntry("single", [1] * 5, question_num=3, question_title="AI响应速度", option_count=5),
+        QuestionEntry("single", [1] * 3, question_num=4, question_title="学习方式偏好", option_count=3),
+        QuestionEntry("dropdown", [1] * 3, question_num=5, question_title="满意度下拉", option_count=3),
+    ]
+    panel.set_entries(entries, info)
+
+    # Auto mode picks up Q2, Q3 (enhanced ordinal singles) and Q5 (dropdown), skipping Q1 & Q4.
+    assert panel.group_list.item(0).text() == "全部题目 (3)"
+
+    panel.name_edit.setText("AI使用体验")
+    panel._on_add_dimension()
+    assert panel.get_dimension_groups() == ["AI使用体验"]
+
+    # Range search + batch select visible.
+    panel.search_edit.setText("Q2-Q3")
+    assert len(panel.question_container.findChildren(CheckBox)) == 2
+    panel.select_visible_btn.click()
+    assert panel._entries[1].dimension == "AI使用体验"
+    assert panel._entries[2].dimension == "AI使用体验"
+    assert panel._entries[4].dimension is None
+
+    # Switch to all_single so nominal Q4 can also be grouped manually.
+    panel.search_edit.clear()
+    panel.set_type_filter("all_single")
+    assert panel.group_list.item(0).text() == "全部题目 (5)"
+
+    panel.search_edit.setText("线下课堂")
+    checks = panel.question_container.findChildren(CheckBox)
+    assert len(checks) == 1
+    checks[0].setChecked(True)
+    assert panel._entries[3].dimension == "AI使用体验"
+
+    # Once grouped, Q4 remains visible even after switching back to default auto filter.
+    panel.search_edit.clear()
+    panel.set_type_filter("auto")
+    assert panel.group_list.item(0).text() == "全部题目 (4)"
+
+    # Batch clear currently visible items matching a query.
+    panel.search_edit.setText("AI")
+    panel.clear_visible_btn.click()
+    assert panel._entries[1].dimension is None
+    assert panel._entries[2].dimension is None
+    assert panel._entries[3].dimension == "AI使用体验"
+
+
+def test_dimension_panel_sem_subtabs_reverse_and_click_path_structure(qtbot) -> None:
+    panel = DimensionGroupingPanel()
+    qtbot.addWidget(panel)
+    info = [
+        SurveyQuestionMeta(
+            num=i,
+            title=f"题{i}",
+            type_code="3",
+            option_texts=["完全不符合", "比较不符合", "一般", "比较符合", "完全符合"],
+        )
+        for i in range(1, 7)
+    ]
+    entries = [
+        QuestionEntry(
+            "single",
+            [1.0] * 5,
+            question_num=i,
+            question_title=f"题{i}",
+            option_count=5,
+            dimension="体验" if i <= 3 else "意愿",
+        )
+        for i in range(1, 7)
+    ]
+    panel.set_entries(entries, info)
+    panel.set_dimension_groups(["体验", "意愿"])
+    # Preserve Run Setup SEM settings while Strategy edits model structure
+    panel.set_sem_config(
+        {
+            "enabled": True,
+            "paradigm": "pls_sem",
+            "locked_seed": 12345,
+            "locked_sample_count": 120,
+            "locked_signature": "sig-keep",
+        }
+    )
+
+    # Mark Q3 as reverse-coded
+    panel._on_reverse_toggled(3, True)
+    assert 3 in panel.get_sem_config()["reverse_question_nums"]
+
+    # Switch to structure tab (always editable) and click-to-link path 体验 -> 意愿
+    panel._on_sub_nav_changed("sem_config")
+    panel.sem_config_panel.path_beta_spin.setValue(0.45)
+    panel.sem_config_panel._path_pills["体验"].click()
+    assert panel.sem_config_panel._selected_path_source == "体验"
+    panel.sem_config_panel._path_pills["意愿"].click()
+    sem_dict = panel.get_sem_config()
+    assert sem_dict["enabled"] is True
+    assert sem_dict["locked_seed"] == 12345
+    assert len(sem_dict["paths"]) == 1
+    assert sem_dict["paths"][0]["source"] == "体验"
+    assert sem_dict["paths"][0]["target"] == "意愿"
+    assert sem_dict["paths"][0]["beta"] == 0.45
+
+
+def test_dimension_panel_toggle_preserves_widgets_and_scroll_position(qtbot) -> None:
+    panel = DimensionGroupingPanel()
+    panel.setFixedSize(960, 360)
+    qtbot.addWidget(panel)
+    panel.show()
+    info = [
+        SurveyQuestionMeta(
+            num=i,
+            title=f"【生成式AI使用体验】这是一个较长的测试题干内容用于校验换行与防遮挡-{i}",
+            type_code="3",
+            option_texts=["完全不符合", "比较不符合", "一般", "比较符合", "完全符合"],
+        )
+        for i in range(1, 21)
+    ]
+    entries = [
+        QuestionEntry(
+            "single", [1.0] * 5, question_num=i, question_title=info[i - 1].title, option_count=5
+        )
+        for i in range(1, 21)
+    ]
+    panel.set_entries(entries, info)
+    panel.name_edit.setText("自愿程度")
+    panel._on_add_dimension()
+    qtbot.wait(30)
+    QApplication.processEvents()
+
+    sb = panel.question_scroll.verticalScrollBar()
+    assert sb.maximum() > 50
+    sb.setValue(sb.maximum())
+    before_scroll = sb.value()
+    checks_before = panel.question_container.findChildren(CheckBox)
+    target_check = checks_before[-1]
+
+    target_check.setChecked(True)
+    qtbot.wait(30)
+    QApplication.processEvents()
+
+    assert panel._entries[-1].dimension == "自愿程度"
+    assert panel.group_list.item(2).text() == "自愿程度 (1)"
+    # Widget was updated in-place without rebuilding or jumping scroll bar
+    assert target_check in panel.question_container.findChildren(CheckBox)
+    assert abs(sb.value() - before_scroll) <= 2
+
+
+def test_sem_config_panel_click_to_link_mediation_and_moderation(qtbot) -> None:
+    panel = DimensionGroupingPanel()
+    qtbot.addWidget(panel)
+    dims = ["AI体验", "感知有用性", "技术焦虑", "持续意愿"]
+    info = [
+        SurveyQuestionMeta(
+            num=i,
+            title=f"题{i}",
+            type_code="3",
+            option_texts=["完全不符合", "比较不符合", "一般", "比较符合", "完全符合"],
+        )
+        for i in range(1, 13)
+    ]
+    entries = [
+        QuestionEntry(
+            "single",
+            [1.0] * 5,
+            question_num=i,
+            question_title=f"题{i}",
+            option_count=5,
+            dimension=dims[(i - 1) // 3],
+        )
+        for i in range(1, 13)
+    ]
+    panel.set_entries(entries, info)
+    panel.set_dimension_groups(dims)
+    panel._on_sub_nav_changed("sem_config")
+    sem_panel = panel.sem_config_panel
+
+    # Click pills: AI体验 -> 感知有用性 and 感知有用性 -> 持续意愿 (mediation chain)
+    sem_panel.path_beta_spin.setValue(0.45)
+    sem_panel._path_pills["AI体验"].click()
+    sem_panel._path_pills["感知有用性"].click()
+
+    # Also test clicking canvas node directly: 感知有用性 -> 持续意愿
+    sem_panel.path_canvas.nodeClicked.emit("感知有用性")
+    sem_panel.path_canvas.nodeClicked.emit("持续意愿")
+    assert len(panel.get_sem_config()["paths"]) == 2
+    assert "AI体验 → 感知有用性 → 持续意愿" in sem_panel.mediation_summary_label.text()
+
+    # Click edge pill + moderator W pill to add moderation
+    sem_panel._mod_edge_pills[("感知有用性", "持续意愿")].click()
+    sem_panel.mod_beta_spin.setValue(-0.20)
+    sem_panel._mod_w_pills["技术焦虑"].click()
+    mods = panel.get_sem_config()["moderations"]
+    assert len(mods) == 1
+    assert mods[0]["moderator"] == "技术焦虑"
+    assert mods[0]["predictor"] == "感知有用性"
+    assert mods[0]["outcome"] == "持续意愿"
+
+    # Clicking the same W pill again toggles it off
+    sem_panel._mod_w_pills["技术焦虑"].click()
+    assert panel.get_sem_config()["moderations"] == []

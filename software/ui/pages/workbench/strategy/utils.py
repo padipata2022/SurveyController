@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from surveycore.core.psychometrics.ordinal_options import infer_ordinal_option_mapping
 from surveycore.core.questions.config import QuestionEntry
 from surveycore.providers.contracts import SurveyQuestionMeta
 
 from software.app.config import DIMENSION_UNGROUPED
+from software.core.psychometrics.ordinal import (
+    extract_option_texts,
+    infer_enhanced_ordinal_option_mapping,
+)
 
-DIMENSION_SUPPORTED_TYPES = {"scale", "score", "matrix"}
+DIMENSION_SUPPORTED_TYPES = {"scale", "score", "dropdown", "matrix"}
 ALLOWED_RULE_TYPE_CODES = {"3", "4", "5", "6"}
 RULE_TYPE_CODE_LABELS = {"3": "单选题", "4": "多选题", "5": "量表题", "6": "矩阵题"}
 CONDITION_MODE_LABELS = {"selected": "选了", "not_selected": "没选"}
@@ -160,8 +164,102 @@ def question_supports_dimension_grouping(entry: QuestionEntry, info: Any = None)
         return True
     if question_type != "single":
         return False
-    option_texts = list(getattr(info, "option_texts", []) or getattr(entry, "texts", []) or [])
-    return infer_ordinal_option_mapping(option_texts) is not None
+    option_texts = extract_option_texts(entry, info)
+    return infer_enhanced_ordinal_option_mapping(option_texts) is not None
+
+
+def question_can_manually_group(entry: QuestionEntry, info: Any = None) -> bool:
+    if question_supports_dimension_grouping(entry, info):
+        return True
+    question_type = str(getattr(entry, "question_type", "") or "").strip().lower()
+    if question_type != "single":
+        return False
+    option_texts = extract_option_texts(entry, info)
+    info_count = 0
+    if info is not None:
+        raw_count = (
+            info.get("options") if isinstance(info, Mapping) else getattr(info, "options", None)
+        )
+        info_count = to_int(raw_count, 0)
+    option_count = max(len(option_texts), info_count, to_int(getattr(entry, "option_count", 0), 0))
+    return option_count >= 2
+
+
+def summarize_option_preview(option_texts: Iterable[object], *, max_len: int = 28) -> str:
+    texts = [str(item or "").strip() for item in option_texts if str(item or "").strip()]
+    if not texts:
+        return ""
+    if len(texts) >= 4:
+        first = texts[0]
+        last = texts[-1]
+        summary = f"{first} ~ {last} ({len(texts)}项)"
+    else:
+        summary = " / ".join(texts)
+    if len(summary) > max_len:
+        return f"{summary[: max_len - 1]}…"
+    return summary
+
+
+_QNUM_SINGLE_RE = re.compile(r"^(?:q|第)?\s*(\d+)\s*题?$", re.IGNORECASE)
+_QNUM_RANGE_RE = re.compile(
+    r"^(?:q|第)?\s*(\d+)\s*题?\s*[-~\uff5e到至]\s*(?:q|第)?\s*(\d+)\s*题?$", re.IGNORECASE
+)
+
+
+def parse_question_num_filter(query: str) -> set[int] | None:
+    raw = str(query or "").strip()
+    if not raw:
+        return None
+    tokens = [part.strip() for part in re.split(r"[,，、;\s]+", raw) if part.strip()]
+    if not tokens:
+        return None
+    nums: set[int] = set()
+    for token in tokens:
+        if range_match := _QNUM_RANGE_RE.match(token):
+            start, end = int(range_match.group(1)), int(range_match.group(2))
+            low, high = (start, end) if start <= end else (end, start)
+            if high - low <= 500:
+                nums.update(range(low, high + 1))
+                continue
+            return None
+        if single_match := _QNUM_SINGLE_RE.match(token):
+            nums.add(int(single_match.group(1)))
+            continue
+        return None
+    return nums if nums else None
+
+
+def matches_dimension_search(row: Mapping[str, Any], query: str) -> bool:
+    normalized = str(query or "").strip().lower()
+    if not normalized:
+        return True
+    q_num = to_int(row.get("question_num"), 0)
+    num_filter = parse_question_num_filter(normalized)
+    if num_filter is not None:
+        if q_num in num_filter:
+            return True
+        if len(num_filter) == 1 and normalized.isdigit():
+            return normalized in str(q_num) or normalized in str(row.get("title") or "").lower()
+        return False
+
+    option_texts = row.get("option_texts")
+    option_joined = (
+        " ".join(str(item or "") for item in option_texts)
+        if isinstance(option_texts, (list, tuple))
+        else ""
+    )
+    searchable = " ".join(
+        (
+            str(q_num),
+            f"q{q_num}",
+            f"第{q_num}题",
+            str(row.get("title") or ""),
+            str(row.get("type_label") or ""),
+            option_joined,
+        )
+    ).lower()
+    tokens = [token for token in normalized.split() if token]
+    return all(token in searchable for token in tokens)
 
 
 def sanitize_dimension_groups(

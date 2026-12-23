@@ -14,6 +14,7 @@ from surveycore.providers.contracts import (
 
 from software.core.config.codec import build_runtime_config_snapshot
 from software.core.config.schema import RuntimeConfig
+from software.core.psychometrics.sem_spec import SemConfig, default_sem_config_dict
 from software.core.scheduled_prefill import apply_prefill_rules_to_survey
 from software.logging.action_logger import log_action
 from software.ui.controller.presentation import RuntimeViewDict
@@ -33,6 +34,7 @@ class WorkbenchPresenter:
         self.host = host
         self._last_running_state: bool | None = None
         self._last_pause_state: tuple[bool, str] | None = None
+        self._syncing_from_strategy: bool = False
         self.state = WorkbenchState(host)
         self.strategy_page = QuestionStrategyPage(host)
         self.dashboard = DashboardPage(controller, self.state, self.strategy_page, host)
@@ -90,6 +92,7 @@ class WorkbenchPresenter:
             self.strategy_page.set_entries(self.state.entries, self.state.entry_questions_info)
             self.strategy_page.set_rules(cfg.answer_rules or [])
             self.strategy_page.set_dimension_groups(cfg.dimension_groups or [])
+            self.strategy_page.set_sem_config(cfg.sem_config, target_sample_count=cfg.target)
             self.dashboard.update_question_meta(
                 cfg.survey_title or "", len(cfg.question_entries or [])
             )
@@ -101,23 +104,39 @@ class WorkbenchPresenter:
             self._render_survey_url(cfg.url)
         if changed_fields & _QUESTION_SYNC_FIELDS:
             self.dashboard.update_question_meta(cfg.survey_title, len(cfg.question_entries or []))
-            self.strategy_page.set_questions_info(cfg.questions_info or [])
-            self.strategy_page.set_entries(self.state.entries, self.state.entry_questions_info)
+            if not self._syncing_from_strategy:
+                self.strategy_page.set_questions_info(cfg.questions_info or [])
+                self.strategy_page.set_entries(self.state.entries, self.state.entry_questions_info)
             self.sync_reverse_fill_context()
             self.sync_wizard_navigation()
         elif "allow_weixin" in changed_fields:
             self.sync_wizard_navigation()
-        if "answer_rules" in changed_fields:
-            self.strategy_page.set_rules(cfg.answer_rules or [])
-        if "dimension_groups" in changed_fields:
-            self.strategy_page.set_dimension_groups(cfg.dimension_groups or [])
+        if not self._syncing_from_strategy:
+            if "answer_rules" in changed_fields:
+                self.strategy_page.set_rules(cfg.answer_rules or [])
+            if "dimension_groups" in changed_fields:
+                self.strategy_page.set_dimension_groups(cfg.dimension_groups or [])
+            if "sem_config" in changed_fields or "target" in changed_fields:
+                self.strategy_page.set_sem_config(cfg.sem_config, target_sample_count=cfg.target)
 
     def _store_strategy_config(self) -> None:
-        self.state.update_settings(
-            question_entries=self.strategy_page.get_entries(),
-            answer_rules=self.strategy_page.get_rules(),
-            dimension_groups=self.strategy_page.get_dimension_groups(),
-        )
+        self._syncing_from_strategy = True
+        try:
+            # Merge Strategy-owned structure fields onto current state's Run Setup SEM settings
+            merged_sem = SemConfig.from_dict(self.state.snapshot().sem_config)
+            strategy_sem = SemConfig.from_dict(self.strategy_page.get_sem_config())
+            merged_sem.dimension_settings = strategy_sem.dimension_settings
+            merged_sem.reverse_question_nums = strategy_sem.reverse_question_nums
+            merged_sem.paths = strategy_sem.paths
+            merged_sem.moderations = strategy_sem.moderations
+            self.state.update_settings(
+                question_entries=self.strategy_page.get_entries(),
+                answer_rules=self.strategy_page.get_rules(),
+                dimension_groups=self.strategy_page.get_dimension_groups(),
+                sem_config=merged_sem.to_dict(),
+            )
+        finally:
+            self._syncing_from_strategy = False
 
     def _render_survey_url(self, url: str) -> None:
         text = str(url or "").strip()
@@ -231,6 +250,7 @@ class WorkbenchPresenter:
             survey_title="",
             allow_weixin=None,
             dimension_groups=[],
+            sem_config=default_sem_config_dict(),
         )
 
     @Slot(dict)

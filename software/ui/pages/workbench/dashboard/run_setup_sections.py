@@ -3,10 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
-    BodyLabel,
     CaptionLabel,
     ExpandGroupSettingCard,
     FluentIcon,
@@ -19,9 +17,7 @@ from qfluentwidgets import (
     TransparentToolButton,
 )
 from qfluentwidgets.components.widgets.switch_button import IndicatorPosition
-from surveycore.core.psychometrics.psychometric import MAX_TARGET_ALPHA, MIN_TARGET_ALPHA
 
-from software.core.config.schema import DEFAULT_TARGET_ALPHA
 from software.core.engine.constants import HTTP_MAX_THREADS
 from software.ui.helpers.theme_style import (
     apply_transparent_scroll_area,
@@ -33,6 +29,7 @@ from software.ui.pages.workbench.runtime_panel.datetime_window_card import (
 )
 from software.ui.pages.workbench.runtime_panel.duration_cards import DurationTimePicker
 from software.ui.pages.workbench.runtime_panel.random_ip_card import RandomIPSettingCard
+from software.ui.pages.workbench.runtime_panel.reliability_sem_card import ReliabilitySemCard
 from software.ui.pages.workbench.runtime_panel.scheduled_ai_review_card import (
     ScheduledAIReviewSettingCard,
 )
@@ -41,7 +38,6 @@ from software.ui.pages.workbench.shared.layout_helpers import (
     hbox,
     make_button,
     make_label,
-    make_line_edit,
     vbox,
 )
 from software.ui.widgets.no_wheel import NoWheelSpinBox
@@ -97,7 +93,7 @@ def build_run_setup_ui(panel: DashboardRunSetupPanel) -> None:
 
     container = QWidget(content_host)
     apply_transparent_surface(container)
-    container.setMaximumWidth(860)
+    container.setMaximumWidth(920)
     container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     container_layout = vbox(container, margins=0, spacing=18)
 
@@ -238,26 +234,12 @@ def _build_quality_group(
     panel.ua_card.setExpand(True)
     quality_group.addSettingCard(panel.ua_card)
 
-    panel.reliability_card = ExpandGroupSettingCard(
-        FluentIcon.CHECKBOX, "提升问卷信度", "通过隐含态度模型调控量表与单选的一致性", quality_group
+    panel.reliability_card = ReliabilitySemCard(
+        panel.dashboard.workbench_state.snapshot, parent=quality_group
     )
-    panel.reliability_switch = _make_switch(panel.reliability_card)
-    panel.reliability_card.addWidget(panel.reliability_switch)
-    panel.reliability_container = QWidget(panel.reliability_card)
-    panel.alpha_edit = make_line_edit(
-        panel.reliability_container, placeholder=f"{DEFAULT_TARGET_ALPHA:.2f}", fixed_width=100
-    )
-    validator = QDoubleValidator(MIN_TARGET_ALPHA, MAX_TARGET_ALPHA, 2, panel.alpha_edit)
-    validator.setNotation(QDoubleValidator.Notation.StandardNotation)
-    panel.alpha_edit.setValidator(validator)
-    hbox(
-        panel.reliability_container,
-        margins=(48, 12, 48, 12),
-        spacing=10,
-        items=(BodyLabel("目标 α 系数", panel.reliability_container), None, panel.alpha_edit),
-    )
-    panel.reliability_card.addGroupWidget(panel.reliability_container)
-    panel.reliability_card.setExpand(True)
+    panel.reliability_switch = panel.reliability_card.switchButton
+    panel.reliability_container = panel.reliability_card.content_container
+    panel.alpha_edit = panel.reliability_card.alpha_edit
     quality_group.addSettingCard(panel.reliability_card)
     container_layout.addWidget(quality_group)
 

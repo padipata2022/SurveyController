@@ -33,6 +33,7 @@ from software.core.config.answer_datetime_window import normalize_answer_datetim
 from software.core.config.proxy_address import safe_proxy_address
 from software.core.config.schema import CONFIG_SCHEMA_VERSION, RuntimeConfig
 from software.core.config.user_agents import UserAgentRandomSource, select_user_agent_from_ratios
+from software.core.psychometrics.sem_spec import normalize_sem_config_dict
 from software.logging.log_utils import log_suppressed_exception
 from software.providers.common import (
     SURVEY_PROVIDER_WJX,
@@ -77,6 +78,7 @@ _RUNTIME_CONTAINER_FIELDS = frozenset(
         "answer_rules",
         "scheduled_prefill_rules",
         "dimension_groups",
+        "sem_config",
         "random_ua_ratios",
         "weixin_random_ua_ratios",
     ]
@@ -560,6 +562,7 @@ def _clone_runtime_containers(config: RuntimeConfig) -> dict[str, object]:
         if config.scheduled_prefill_rules
         else [],
         "dimension_groups": list(config.dimension_groups) if config.dimension_groups else [],
+        "sem_config": normalize_sem_config_dict(getattr(config, "sem_config", None)),
         "random_ua_ratios": dict(config.random_ua_ratios) if config.random_ua_ratios else {},
         "weixin_random_ua_ratios": dict(config.weixin_random_ua_ratios),
     }
@@ -692,6 +695,7 @@ def normalize_runtime_config_payload(raw: dict[str, object]) -> RuntimeConfig:
         if kw or ans
     ]
     config.dimension_groups = _normalize_dimension_groups(raw.get("dimension_groups"))
+    config.sem_config = normalize_sem_config_dict(raw.get("sem_config"))
     raw_rules = raw.get("answer_rules")
     config.answer_rules = [
         normalized

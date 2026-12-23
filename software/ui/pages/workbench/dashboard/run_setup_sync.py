@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from surveycore.core.psychometrics.psychometric import normalize_target_alpha
-
-from software.core.config.schema import DEFAULT_TARGET_ALPHA, RuntimeConfig
+from software.core.config.schema import RuntimeConfig
 from software.core.engine.constants import HTTP_MAX_THREADS
 from software.core.questions.text_values import has_ai_fill_entries
 from software.network.proxy.policy.source import normalize_proxy_source
@@ -80,23 +78,15 @@ def apply_config_to_panel(panel: DashboardRunSetupPanel, cfg: RuntimeConfig) -> 
         panel.target_spin,
         panel.thread_card.slider,
         panel.random_ip_switch,
-        panel.reliability_switch,
-        panel.alpha_edit,
         panel.answer_datetime_card,
     ):
         panel.target_spin.setValue(max(1, int(cfg.target or 1)))
         panel.thread_card.slider.setValue(max(1, min(HTTP_MAX_THREADS, int(cfg.threads or 1))))
         panel.random_ip_switch.setChecked(bool(cfg.random_ip_enabled))
-        panel.reliability_switch.setChecked(bool(cfg.reliability_mode_enabled))
-        panel.alpha_edit.setText(
-            f"{normalize_target_alpha(cfg.psycho_target_alpha, default=DEFAULT_TARGET_ALPHA):.2f}"
-        )
         panel.answer_datetime_card.setDateTimeWindow(tuple(cfg.answer_datetime_window or ("", "")))
 
+    panel.reliability_card.apply_config(cfg)
     apply_user_agent_config(panel, cfg)
-    set_widget_enabled_with_opacity(
-        panel.reliability_container, panel.reliability_switch.isChecked()
-    )
     set_duration_range(panel.interval_start_picker, panel.interval_end_picker, cfg.submit_interval)
     set_duration_range(panel.duration_start_picker, panel.duration_end_picker, cfg.answer_duration)
     if hasattr(panel, "scheduled_ai_review_card"):

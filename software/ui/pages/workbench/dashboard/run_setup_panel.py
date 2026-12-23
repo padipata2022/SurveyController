@@ -5,9 +5,9 @@ from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import QSignalBlocker, QTime, QUrl, Signal
 from PySide6.QtWidgets import QLineEdit, QWidget
-from surveycore.core.psychometrics.psychometric import normalize_target_alpha
 
-from software.core.config.schema import DEFAULT_TARGET_ALPHA, RuntimeConfig
+from software.core.config.schema import RuntimeConfig
+from software.core.psychometrics.sem_spec import SemConfig
 from software.network.config import PROXY_SOURCE_CUSTOM
 from software.network.proxy.policy.source import normalize_proxy_source
 from software.ui.helpers.theme_style import apply_transparent_surface
@@ -19,7 +19,6 @@ from software.ui.pages.workbench.dashboard.run_setup_sync import (
     refresh_quota_subtitle,
 )
 from software.ui.pages.workbench.runtime_panel.ai import RuntimeAISection
-from software.ui.widgets.setting_cards import set_widget_enabled_with_opacity
 
 if TYPE_CHECKING:
     from qfluentwidgets import (
@@ -40,6 +39,7 @@ if TYPE_CHECKING:
     )
     from software.ui.pages.workbench.runtime_panel.duration_cards import DurationTimePicker
     from software.ui.pages.workbench.runtime_panel.random_ip_card import RandomIPSettingCard
+    from software.ui.pages.workbench.runtime_panel.reliability_sem_card import ReliabilitySemCard
     from software.ui.pages.workbench.runtime_panel.scheduled_ai_review_card import (
         ScheduledAIReviewSettingCard,
     )
@@ -57,6 +57,16 @@ _UA_SYNC_FIELDS = frozenset(
         "random_ua_ratios",
         "weixin_random_ua_enabled",
         "weixin_random_ua_ratios",
+    }
+)
+_SEM_SYNC_FIELDS = frozenset(
+    {
+        "target",
+        "question_entries",
+        "questions_info",
+        "dimension_groups",
+        "answer_rules",
+        "sem_config",
     }
 )
 
@@ -87,7 +97,7 @@ class DashboardRunSetupPanel(QWidget):
     ua_switch: SwitchButton
     ua_container: QWidget
     ua_ratio_slider: RatioSlider
-    reliability_card: ExpandGroupSettingCard
+    reliability_card: ReliabilitySemCard
     reliability_switch: SwitchButton
     reliability_container: QWidget
     alpha_edit: QLineEdit
@@ -157,8 +167,9 @@ class DashboardRunSetupPanel(QWidget):
         )
         self.ua_switch.checkedChanged.connect(self._on_ua_switch_changed)
         self.ua_ratio_slider.valueChanged.connect(self._on_ua_ratio_changed)
-        self.reliability_switch.checkedChanged.connect(self._on_reliability_toggled)
-        self.alpha_edit.editingFinished.connect(self._on_alpha_finished)
+        self.reliability_card.reliabilityToggled.connect(self._on_reliability_toggled)
+        self.reliability_card.alphaChanged.connect(self._on_alpha_changed)
+        self.reliability_card.semConfigChanged.connect(self._on_sem_config_changed)
         self.ai_section.configurationChanged.connect(lambda c: state.update_settings(**c))
         self.scheduled_ai_review_card.configurationChanged.connect(
             lambda c: state.update_settings(**c)
@@ -371,13 +382,23 @@ class DashboardRunSetupPanel(QWidget):
         state.update_settings(**{key: ratios})
 
     def _on_reliability_toggled(self, checked: bool) -> None:
-        set_widget_enabled_with_opacity(self.reliability_container, bool(checked))
         self.dashboard.workbench_state.update_settings(reliability_mode_enabled=bool(checked))
 
-    def _on_alpha_finished(self) -> None:
-        alpha = normalize_target_alpha(self.alpha_edit.text(), default=DEFAULT_TARGET_ALPHA)
-        self.alpha_edit.setText(f"{alpha:.2f}")
-        self.dashboard.workbench_state.update_settings(psycho_target_alpha=alpha)
+    def _on_alpha_changed(self, alpha: float) -> None:
+        self.dashboard.workbench_state.update_settings(psycho_target_alpha=float(alpha))
+
+    def _on_sem_config_changed(self, sem_dict: dict) -> None:
+        state = self.dashboard.workbench_state
+        # Preserve model structure fields owned by Strategy; update Run Setup fields only
+        merged = SemConfig.from_dict(state.snapshot().sem_config)
+        incoming = SemConfig.from_dict(sem_dict)
+        merged.enabled = incoming.enabled
+        merged.paradigm = incoming.paradigm
+        merged.metric_ranges = dict(incoming.metric_ranges)
+        merged.locked_seed = incoming.locked_seed
+        merged.locked_sample_count = incoming.locked_sample_count
+        merged.locked_signature = incoming.locked_signature
+        state.update_settings(sem_config=merged.to_dict())
 
     def set_proxy_source(
         self,
@@ -404,6 +425,8 @@ class DashboardRunSetupPanel(QWidget):
     def _on_draft_config_changed(self, cfg: RuntimeConfig, changed_fields: frozenset[str]) -> None:
         if changed_fields & _UA_SYNC_FIELDS:
             apply_user_agent_config(self, cfg)
+        if changed_fields & _SEM_SYNC_FIELDS:
+            self.reliability_card.sync_context(cfg)
 
     def get_reliability_mode_enabled(self) -> bool:
         return bool(self.reliability_switch.isChecked())

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from surveycore.providers.contracts import SurveyQuestionMeta
 
 from software.core.config.user_agents import WECHAT_ONLY_USER_AGENT_RATIOS
+from software.core.psychometrics.sem_spec import default_sem_config_dict
 from software.providers.common import SURVEY_PROVIDER_WJX
 
 CONFIG_SCHEMA_VERSION = 2
@@ -62,6 +63,7 @@ class RuntimeConfig:
     scheduled_ai_review_enabled: bool = False
     scheduled_ai_review_system_prompt: str = ""
     dimension_groups: list[str] = field(default_factory=list)
+    sem_config: dict[str, Any] = field(default_factory=default_sem_config_dict)
     question_entries: list[QuestionEntry] = field(default_factory=list)
     questions_info: list[SurveyQuestionMeta] | None = field(default_factory=list)
 
